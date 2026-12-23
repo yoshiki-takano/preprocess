@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -3019,3 +3020,104 @@ def test_pairing_blank_family_joins_unique_family_only() -> None:
     assert paired.loc[1, "publication_number"] == ""
     assert paired.loc[2, "publication_number"] == ""
     assert paired.loc[0, "registration_number"] == ""
+
+def _missing_accession_row(accession: str, number: str, *, registration: bool, country: str = "TW", **overrides) -> dict:
+    return {
+        "application_number": "TW2016124248A",
+        "application_date": pd.Timestamp("2016-07-29"),
+        "publication_number": "" if registration else number,
+        "registration_number": number if registration else "",
+        "publication_date": pd.Timestamp("2018-02-01"),
+        "registration_date": pd.NaT,
+        "legal_status": "Alive",
+        "kind": "B" if registration else "A",
+        "accession_number": accession,
+        "family_id": accession,
+        "country_code": country,
+        "title_dwpi": "",
+        "dwpi_family_members": "",
+        "dwpi_family_members_status": "",
+        **overrides,
+    }
+
+
+def _family_config(**overrides) -> SelectionConfig:
+    options = {
+        "mode": "family",
+        "priority_basis": "registration",
+        "date_policy": "latest",
+        "country_priority": ["JP", "US", "EP", "WO", "CN", "KR"],
+        **overrides,
+    }
+    return SelectionConfig(**options)
+
+
+@pytest.mark.parametrize("missing", ["", "-"])
+@pytest.mark.parametrize("mode", ["family", "application"])
+def test_missing_accession_is_inherited_from_same_application(mode: str, missing: str) -> None:
+    df = pd.DataFrame(
+        [
+            _missing_accession_row(missing, "TWI579785B", registration=True),
+            _missing_accession_row(
+                "201833460R",
+                "TW201804386A",
+                registration=False,
+                title_dwpi="Digital wallet",
+                dwpi_family_members="TW201804386A",
+                dwpi_family_members_status="TW201804386A Alive",
+            ),
+        ]
+    )
+
+    selected, _ = run_selection_pipeline(df, _family_config(mode=mode))
+
+    assert selected["selected_patent_number"].tolist() == ["TWI579785B"]
+    row = selected.iloc[0]
+    assert row["accession_number"] == "201833460R"
+    assert row["タイトル - DWPI"] == "Digital wallet"
+    assert row["DWPI ファミリーメンバー"] == "TW201804386A"
+    assert row["その他ファミリ"] == "TW201804386A"
+
+
+def test_missing_accession_member_is_not_output_beside_family_representative() -> None:
+    df = pd.DataFrame(
+        [
+            _missing_accession_row("ACC1", "US9514451B2", registration=True, country="US", application_number="US2014111111A"),
+            _missing_accession_row("ACC1", "TW201804386A", registration=False),
+            _missing_accession_row("", "TWI579785B", registration=True),
+        ]
+    )
+
+    selected, _ = run_selection_pipeline(df, _family_config())
+
+    assert selected["selected_patent_number"].tolist() == ["US9514451B2"]
+
+
+def test_missing_accession_is_not_inherited_when_application_maps_to_multiple_families() -> None:
+    df = pd.DataFrame(
+        [
+            _missing_accession_row("ACC1", "TW201804386A", registration=False),
+            _missing_accession_row("ACC2", "TW201804387A", registration=False),
+            _missing_accession_row("", "TWI579785B", registration=True),
+        ]
+    )
+
+    selected, _ = run_selection_pipeline(df, _family_config())
+
+    by_number = selected.set_index("selected_patent_number")["accession_number"].to_dict()
+    assert by_number == {"TW201804386A": "ACC1", "TW201804387A": "ACC2", "TWI579785B": ""}
+
+
+def test_same_number_without_accession_is_dropped_when_application_is_unknown() -> None:
+    df = pd.DataFrame(
+        [
+            _missing_accession_row("", "TWI579785B", registration=True, application_number=""),
+            _missing_accession_row("ACC1", "TWI579785B", registration=True),
+            _missing_accession_row("", "TWI599971B", registration=True, application_number=""),
+        ]
+    )
+
+    selected, _ = run_selection_pipeline(df, _family_config())
+
+    by_number = list(zip(selected["selected_patent_number"], selected["accession_number"]))
+    assert sorted(by_number) == [("TWI579785B", "ACC1"), ("TWI599971B", "")]

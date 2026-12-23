@@ -28,3 +28,4 @@ streamlit run app.py
 - Supports .xlsx, .xlsm, .csv
 - Country code can be derived from publication number prefix (e.g., JP... -> JP)
 - Family ID falls back to accession number when missing
+- Rows without an accession number inherit it from rows with the same application number, when those rows belong to exactly one family

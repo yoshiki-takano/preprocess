@@ -8,7 +8,9 @@
 flowchart TD
   A[入力ファイル読込] --> B[canonicalize_dataframe]
   B --> C[run_selection_pipeline開始]
-  C --> D[WO再公表ルール適用]
+  C --> C2[アクセッション番号の引き継ぎ
+  同一出願の行から補完]
+  C2 --> D[WO再公表ルール適用]
   D --> E[先行再公表ルール適用]
   E --> F[JP X/S5除外]
   F --> G[除外条件適用
@@ -26,7 +28,9 @@ flowchart TD
 
   K --> O[selected_patent_number解決]
   N --> O
-  O --> P[application_date/publication_date解決]
+  O --> O2[公報番号の重複チェック
+  アクセッション番号なしの重複行を除外]
+  O2 --> P[application_date/publication_date解決]
   P --> Q[出力列整形]
 ```
 
@@ -63,6 +67,21 @@ flowchart TD
 4. selected_patent_number 解決時の再判定
 - 非Basicモードでは、priority_basis で選んだ primary 番号が失効扱いなら fallback 番号へ切替
 - fallback も失効扱い、または fallback が空の場合は primary のまま
+
+### 2.2 アクセッション番号の引き継ぎ
+
+アクセッション番号の無い行が別ファミリとして扱われ、同じ公報番号や同一ファミリの別公報が重複して出力されるのを防ぎます。
+
+1. 引き継ぎ条件
+- アクセッション番号とファミリIDがどちらも無い行が対象
+- 同じ出願番号(USは出願番号の下6桁+出願日)の行が、1つのファミリだけに対応する場合に引き継ぐ
+- 複数のファミリに対応する場合や、該当行が無い場合は引き継がず、従来どおり独立した行として扱う
+
+2. 併せて補完する項目
+- DWPIタイトル、DWPI譲受人、DWPIファミリーメンバー、同 有効/無効 が空欄なら、同一出願の行の値で補完
+
+3. 出力前の重複チェック
+- 選定された公報番号がアクセッション番号ありの行と重複する場合、アクセッション番号なしの行を除外
 
 ## 3. Basic選択モードの詳細
 

@@ -101,6 +101,14 @@ SOURCE_HELPER_COLUMNS = [
 
 PATENT_NUMBER_COLUMNS = ["publication_number", "registration_number"]
 
+# アクセッション番号を引き継ぐ際に、空欄なら併せて補完するファミリ共通の DWPI 項目
+INHERITED_DWPI_COLUMNS = [
+    "title_dwpi",
+    "assignee_dwpi",
+    "dwpi_family_members",
+    "dwpi_family_members_status",
+]
+
 SELECTED_HELPER_DROP_COLUMNS = [
     "_group_key",
     "family_id",
@@ -156,6 +164,7 @@ def run_selection_pipeline(
     config: SelectionConfig,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    canonical_df = _inherit_accession_from_same_application(canonical_df)
     working, selectable = _prepare_working_and_selectable(canonical_df, config, progress_callback)
     selectable_index = set(selectable.index)
 
@@ -190,6 +199,58 @@ def run_selection_pipeline(
         patent_application_date_lookup=context.patent_application_date_lookup,
         patent_date_lookup=context.patent_date_lookup,
     )
+
+
+def _inherit_accession_from_same_application(df: pd.DataFrame) -> pd.DataFrame:
+    """アクセッション番号の無い行へ、同一出願の行からアクセッション番号とファミリを引き継ぐ。
+
+    同一出願が複数のファミリに対応する場合は、誤った統合を避けるため引き継がない。
+    """
+    if df.empty or "accession_number" not in df.columns:
+        return df
+
+    accession = _normalized_text_series(df, "accession_number")
+    family = _normalized_text_series(df, "family_id")
+    accession_missing = accession.str.lower().isin(NO_ACC_TOKENS)
+    family_missing = family.str.lower().isin(NO_ACC_TOKENS)
+    target_mask = accession_missing & family_missing
+    if not target_mask.any() or accession_missing.all():
+        return df
+
+    keys = _build_pairing_match_keys(df)
+    donors = pd.DataFrame({"key": keys, "accession": accession, "family": family.mask(family_missing, accession)})
+    donors = donors[~accession_missing & keys.ne("")]
+    known = donors.drop_duplicates()
+    unique = known[~known["key"].duplicated(keep=False)].set_index("key")
+
+    target_mask &= keys.isin(unique.index)
+    if not target_mask.any():
+        return df
+
+    out = df.copy()
+    target_keys = keys[target_mask]
+    out.loc[target_mask, "accession_number"] = target_keys.map(unique["accession"])
+    out.loc[target_mask, "family_id"] = target_keys.map(unique["family"])
+
+    for column in INHERITED_DWPI_COLUMNS:
+        if column not in out.columns:
+            continue
+        text = _normalized_text_series(out, column)
+        donor_text = text.loc[donors.index]
+        donor_text = donor_text[donor_text.ne("")]
+        value_by_key = pd.Series(donor_text.to_numpy(), index=keys.loc[donor_text.index].to_numpy(), dtype="object")
+        value_by_key = value_by_key[~value_by_key.index.duplicated(keep="first")]
+        fill_mask = target_mask & text.eq("") & keys.isin(value_by_key.index)
+        if fill_mask.any():
+            out.loc[fill_mask, column] = keys[fill_mask].map(value_by_key)
+    return out
+
+
+def _drop_no_accession_duplicates(selected: pd.DataFrame) -> pd.DataFrame:
+    """選定番号がアクセッション番号ありの行と重複する、アクセッション番号なしの行を除く。"""
+    number = selected["selected_patent_number"].map(_normalize_publication_number)
+    missing = _normalized_text_series(selected, "accession_number").str.lower().isin(NO_ACC_TOKENS)
+    return selected[~(missing & number.ne("") & number.isin(number[~missing]))].copy()
 
 
 def _apply_exclusions(
@@ -487,6 +548,7 @@ def _build_final_selected_dataframe(
             status_lookup=selected_number_options.status_lookup,
             date_allowed_patent_numbers=selected_number_options.date_allowed_patent_numbers,
         )
+    selected = _drop_no_accession_duplicates(selected)
     selected = _resolve_application_date_from_selected_patent(selected, patent_application_date_lookup)
     selected = _resolve_publication_date_from_selected_patent(selected, patent_date_lookup)
     selected_no = selected["selected_patent_number"].fillna("").astype(str).str.strip()
